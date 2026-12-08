@@ -72,6 +72,50 @@ WAL notes:
 
 If your **queue** also uses SQLite (`QUEUE_CONNECTION=database` with an SQLite connection), that connection belongs to your app, not this package. Add the same keys to `database.connections.sqlite` in `config/database.php`. Laravel only honours `transaction_mode` there on Laravel 12+ with PHP 8.4+.
 
+### Capacity: how many workers?
+
+SQLite lets many processes read at once but only one write at a time. Other writers queue for the lock. A write only fails with `database is locked` after it has waited longer than `busy_timeout` (10 seconds by default). So adding workers makes requests **slower** long before it causes **errors**.
+
+The table below comes from [`benchmarks/load-test.php`](benchmarks/load-test.php):
+- **Web traffic:** 50 web users, each making a request about once a second. Each request does 5 cache reads and 1 cache write.
+- **Queue workers:** the workers in the first column run non-stop: 70% `get`, 20% `put`, 10% `increment`.
+- **Setup:** default settings, Laravel 13, PHP 8.4, SQLite 3.53, Apple M1 Max (10 cores), local NVMe disk, 20 seconds per row.
+- **Request columns:** time spent on cache calls within one web request.
+
+| Queue workers | Cache ops/sec | Request p95 | Request p99 | Slowest single op | Errors |
+|---|---|---|---|---|---|
+| 1 | 6,616 | 2.3 ms | 4.6 ms | 36 ms | 0 |
+| 2 | 9,275 | 4.4 ms | 10 ms | 57 ms | 0 |
+| 4 | 11,796 | 4.5 ms | 22 ms | 134 ms | 0 |
+| 8 | 13,264 | 10 ms | 36 ms | 637 ms | 0 |
+| 16 | 14,207 | 11 ms | 61 ms | 1.0 s | 0 |
+| 32 | 15,685 | 36 ms | 136 ms | 2.0 s | 0 |
+| 64 | 14,125 | 89 ms | 434 ms | 3.6 s | 0 |
+| 128 | 16,693 | 133 ms | 634 ms | 3.8 s | 0 |
+| 256 | 16,938 | 233 ms | 1.0 s | 4.5 s | 0 |
+
+What this means for a 50-user app:
+- **Up to about 8 workers** feels instant: cache time stays under ~40 ms per request even at p99.
+- **16–32 workers** still works, but the slowest requests pick up 60–140 ms of cache time.
+- **Past ~32 workers, throughput barely increases** because the single writer is saturated. Extra workers only add queueing delay.
+- **No errors appeared at any level, even 256 workers.** The slowest write waited 4.5 s, under the 10 s `busy_timeout`. On this hardware, you will feel slow requests long before you see exceptions.
+
+Your numbers will be lower if:
+- **Disk or CPU is slower.** Cloud block storage, small VPSs and shared hosts are slower than a laptop NVMe drive, and fewer cores means less parallel work.
+- **`encrypted` is on.** It lowered throughput by about 11–17% in the same test.
+- **Values are large, or workers write more than in this test.** Every write holds the single write lock.
+- **You run `forgetLike`, `forgetTag` or `flush` on a large table.** They hold the write lock for the whole scan. See [Invalidation](#invalidation).
+
+If you need dozens of write-heavy workers, or more than one server, use Redis.
+
+To measure your own server, run (requires the `pcntl` extension):
+
+```bash
+composer benchmark -- --users=50 --workers=1,4,8,16,32 --duration=30
+```
+
+Add `--encrypted` to test with encryption on.
+
 ### Invalidation
 
 | Call | Matches | Cost |
