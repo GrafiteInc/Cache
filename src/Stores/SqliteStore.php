@@ -110,25 +110,54 @@ class SqliteStore extends DatabaseStore
             );
     }
 
+    /**
+     * The most host parameters a single statement may bind. 999 is SQLite's
+     * compiled default before 3.32.0, so this is safe on every build.
+     */
+    protected int $maxBindings = 999;
+
+    /**
+     * Store multiple items, upserting in chunks that stay below the bind limit.
+     *
+     * Rows are serialized one chunk at a time so only a single chunk is held in
+     * memory, and multi-chunk writes run in one transaction so they stay atomic.
+     */
     public function putMany(array $values, $seconds)
     {
-        $serializedValues = [];
+        $chunkSize = $this->putManyChunkSize();
 
-        $expiration = $this->getTime() + $seconds;
+        $write = function () use ($values, $seconds, $chunkSize) {
+            $expiration = $this->getTime() + $seconds;
+            $affected = 0;
+            $batch = [];
 
-        foreach ($values as $key => $value) {
-            $value = $this->serialize($value);
+            foreach ($values as $key => $value) {
+                $batch[] = [
+                    'key' => $this->prefix.$key,
+                    'value' => $this->serialize($value),
+                    'expiration' => $expiration,
+                ];
 
-            $serializedValues[] = [
-                'key' => $this->prefix.$key,
-                'value' => $value,
-                'expiration' => $expiration,
-            ];
-        }
+                if (count($batch) === $chunkSize) {
+                    $affected += $this->table()->upsert($batch, 'key');
+                    $batch = [];
+                }
+            }
 
-        return $this->table()->upsert($serializedValues, 'key') > 0;
+            if ($batch !== []) {
+                $affected += $this->table()->upsert($batch, 'key');
+            }
+
+            return $affected > 0;
+        };
+
+        return count($values) > $chunkSize ? $this->runInTransaction($write) : $write();
     }
 
+    /**
+     * Retrieve multiple items, querying the keys in chunks below the bind limit.
+     * Results keep the order of the requested keys.
+     */
     public function many(array $keys)
     {
         if (count($keys) === 0) {
@@ -137,40 +166,52 @@ class SqliteStore extends DatabaseStore
 
         $results = array_fill_keys($keys, null);
 
-        // First we will retrieve all of the items from the cache using their keys and
-        // the prefix value. Then we will need to iterate through each of the items
-        // and convert them to an object when they are currently in array format.
-        $values = $this->table()
-            ->whereIn('key', array_map(function ($key) {
-                return $this->prefix.$key;
-            }, $keys))
-            ->get()
-            ->map(function ($value) {
-                return is_array($value) ? (object) $value : $value;
-            });
-
         $currentTime = $this->currentTime();
 
-        // If this cache expiration date is past the current time, we will remove this
-        // item from the cache. Then we will return a null value since the cache is
-        // expired. We will use "Carbon" to make this comparison with the column.
-        [$values, $expired] = $values->partition(function ($cache) use ($currentTime) {
-            return $cache->expiration > $currentTime;
-        });
+        $valuesByKey = [];
 
-        if ($expired->isNotEmpty()) {
-            $this->forgetManyIfExpired($expired->pluck('key')->all(), prefixed: true);
+        foreach (array_chunk(array_keys($results), $this->manyChunkSize()) as $chunk) {
+            $values = $this->table()
+                ->whereIn('key', array_map(fn ($key) => $this->prefix.$key, $chunk))
+                ->get()
+                ->map(fn ($value) => is_array($value) ? (object) $value : $value);
+
+            // Expired rows are removed and reported as misses. The chunk size leaves
+            // room for this delete, which binds two keys per row plus the time.
+            [$values, $expired] = $values->partition(fn ($cache) => $cache->expiration > $currentTime);
+
+            if ($expired->isNotEmpty()) {
+                $this->forgetManyIfExpired($expired->pluck('key')->all(), prefixed: true);
+            }
+
+            foreach ($values as $cache) {
+                $valuesByKey[$cache->key] = $cache;
+            }
         }
 
-        $valuesByKey = $values->keyBy('key');
-
         return Arr::map($results, function ($value, $key) use ($valuesByKey) {
-            if ($cache = $valuesByKey->get($this->prefix.$key)) {
+            if ($cache = $valuesByKey[$this->prefix.$key] ?? null) {
                 return $this->unserialize($cache->value);
             }
 
             return $value;
         });
+    }
+
+    /**
+     * Rows per upsert: each row binds key, value and expiration.
+     */
+    protected function putManyChunkSize(): int
+    {
+        return max(1, intdiv($this->maxBindings, 3));
+    }
+
+    /**
+     * Keys per read: the expired-row cleanup binds two keys per row plus the time.
+     */
+    protected function manyChunkSize(): int
+    {
+        return max(1, intdiv($this->maxBindings - 1, 2));
     }
 
     public function add($key, $value, $seconds)
@@ -202,17 +243,27 @@ class SqliteStore extends DatabaseStore
      * Increment or decrement inside a transaction that uses the configured
      * transaction_mode (e.g. IMMEDIATE) on every Laravel and PHP version.
      *
-     * Laravel 12+ on PHP 8.4+ applies transaction_mode natively, so we defer
-     * to the parent there. Otherwise we issue BEGIN/COMMIT ourselves via raw
-     * statements, which bypasses PDO's transaction tracking (PDO on PHP < 8.4
-     * does not recognise a manually issued BEGIN).
-     *
      * @param  string  $key
      * @param  int|float  $value
      * @param  \Closure  $callback
      * @return int|false
      */
     protected function incrementOrDecrement($key, $value, Closure $callback)
+    {
+        return $this->runInTransaction(
+            fn () => $this->performIncrementOrDecrement($key, $value, $callback)
+        );
+    }
+
+    /**
+     * Run the callback in a transaction that uses the configured transaction_mode.
+     *
+     * Laravel 12+ on PHP 8.4+ applies transaction_mode natively, so we defer
+     * to the connection there. Otherwise we issue BEGIN/COMMIT ourselves via raw
+     * statements, which bypasses PDO's transaction tracking (PDO on PHP < 8.4
+     * does not recognise a manually issued BEGIN).
+     */
+    protected function runInTransaction(Closure $callback): mixed
     {
         $mode = config('database.connections.'.CacheConnection::NAME.'.transaction_mode');
 
@@ -221,13 +272,13 @@ class SqliteStore extends DatabaseStore
             || CacheConnection::transactionModeHandledNatively()
             || $this->connection->transactionLevel() > 0
         ) {
-            return parent::incrementOrDecrement($key, $value, $callback);
+            return $this->connection->transaction($callback);
         }
 
         $this->connection->unprepared("BEGIN {$mode} TRANSACTION");
 
         try {
-            $result = $this->performIncrementOrDecrement($key, $value, $callback);
+            $result = $callback();
 
             $this->connection->unprepared('COMMIT');
         } catch (Throwable $e) {
