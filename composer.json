@@ -45,6 +45,10 @@
         "check-style": "vendor/bin/pint --test",
         "fix-style": "vendor/bin/pint",
         "insights": "vendor/bin/phpinsights",
+        "benchmark": [
+            "Composer\\Config::disableProcessTimeout",
+            "php benchmarks/load-test.php"
+        ],
         "test": "XDEBUG_MODE=coverage ./vendor/bin/phpunit --coverage-clover clover.xml && php coverage-checker.php clover.xml 50"
     },
     "config": {
