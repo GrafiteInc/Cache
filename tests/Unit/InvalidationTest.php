@@ -142,6 +142,43 @@ class InvalidationTest extends TestCase
         $this->assertSame(['50xoff', 'backslash', 'userX1'], $this->keys());
     }
 
+    public function testForgetLikeWithEmptyQueryDeletesNothing()
+    {
+        $this->freshDatabase();
+
+        $this->putKeys(['one', 'two']);
+
+        $this->assertTrue(Cache::forgetLike(''));
+        $this->assertTrue(Cache::forgetLike(null));
+        $this->assertTrue((new SqliteStore)->forgetLike(''));
+
+        $this->assertSame(['one', 'two'], $this->keys());
+    }
+
+    public function testForgetLikeInChunksWithEmptyQueryDeletesNothing()
+    {
+        $this->freshDatabase();
+
+        $this->putKeys(['one', 'two']);
+
+        $this->assertSame(0, (new SqliteStore)->forgetLikeInChunks(''));
+
+        $this->assertSame(['one', 'two'], $this->keys());
+    }
+
+    public function testForgetLikeWithOnlyWildcardsMatchesThemLiterally()
+    {
+        $this->freshDatabase();
+
+        $this->putKeys(['a', 'b_c', '100%']);
+
+        Cache::forgetLike('%');
+        $this->assertSame(['a', 'b_c'], $this->keys());
+
+        Cache::forgetLike('_');
+        $this->assertSame(['a'], $this->keys());
+    }
+
     public function testForgetLikeInChunksRemovesEveryMatch()
     {
         $this->freshDatabase();

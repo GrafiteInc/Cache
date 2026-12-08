@@ -103,9 +103,15 @@ class SqliteStore extends DatabaseStore
      * or the chunked `sql-cache:forget-like` command for maintenance.
      * "%" and "_" are matched literally. The match ignores ASCII case
      * and does not apply the store prefix.
+     *
+     * An empty query deletes nothing; use flush() to clear the cache.
      */
     public function forgetLike(string $query): bool
     {
+        if ($query === '') {
+            return true;
+        }
+
         $this->whereContains($this->table(), $query)->delete();
 
         return true;
@@ -116,10 +122,15 @@ class SqliteStore extends DatabaseStore
      *
      * Keys are walked once in primary-key order and each batch is deleted in
      * its own short statement, so other workers are never held behind a single
-     * long write lock. Returns the number of rows removed.
+     * long write lock. Returns the number of rows removed. An empty query
+     * deletes nothing.
      */
     public function forgetLikeInChunks(string $query, int $chunk = 500, ?callable $progress = null): int
     {
+        if ($query === '') {
+            return 0;
+        }
+
         $chunk = max(1, min($chunk, $this->maxBindings - 1));
         $deleted = 0;
         $last = null;

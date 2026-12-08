@@ -84,7 +84,7 @@ If your **queue** also uses SQLite (`QUEUE_CONNECTION=database` with an SQLite c
 Design your keys so the part you invalidate by comes first (`user-42:profile`, `user-42:settings`), then use `forgetPrefix`. Notes:
 - `forgetPrefix` applies the store `prefix`; `forgetLike` does not.
 - Wildcards are matched literally: `%`, `_`, `*`, `?` and `[` have no special meaning.
-- `forgetPrefix('')` deletes nothing; use `Cache::flush()` to clear everything.
+- `forgetPrefix('')` and `forgetLike('')` delete nothing; use `Cache::flush()` to clear everything.
 - A prefix that starts with a digit or `-` still matches correctly but cannot use the index, so it scans.
 
 ## Documentation
