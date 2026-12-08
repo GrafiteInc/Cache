@@ -72,6 +72,21 @@ WAL notes:
 
 If your **queue** also uses SQLite (`QUEUE_CONNECTION=database` with an SQLite connection), that connection belongs to your app, not this package. Add the same keys to `database.connections.sqlite` in `config/database.php`. Laravel only honours `transaction_mode` there on Laravel 12+ with PHP 8.4+.
 
+### Invalidation
+
+| Call | Matches | Cost |
+|------|---------|------|
+| `Cache::forgetPrefix('user-42:')` | Keys that **start with** the text (case-sensitive) | Indexed range lookup. Safe on request paths. |
+| `Cache::forgetTag('bar')` / `Cache::forgetTags([...])` | Keys built with `Cache::key()` that carry the tag(s) | Scans the table. |
+| `Cache::forgetLike('user')` | Keys that **contain** the text anywhere | Scans the whole table. Avoid on latency-sensitive paths. |
+| `php artisan sql-cache:forget-like user --chunk=500` | Same as `forgetLike` | Scans once, deleting in small batches so other workers aren't blocked. Use for maintenance. |
+
+Design your keys so the part you invalidate by comes first (`user-42:profile`, `user-42:settings`), then use `forgetPrefix`. Notes:
+- `forgetPrefix` applies the store `prefix`; `forgetLike` does not.
+- Wildcards are matched literally: `%`, `_`, `*`, `?` and `[` have no special meaning.
+- `forgetPrefix('')` deletes nothing; use `Cache::flush()` to clear everything.
+- A prefix that starts with a digit or `-` still matches correctly but cannot use the index, so it scans.
+
 ## Documentation
 
 [https://documentation.grafite.ca/docs/utilities-cache](https://documentation.grafite.ca/docs/utilities-cache)

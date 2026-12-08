@@ -7,6 +7,7 @@ use Illuminate\Support\Arr;
 use Grafite\Cache\Stores\SqliteStore;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\ServiceProvider;
+use Grafite\Cache\Commands\ForgetLikeCommand;
 use Grafite\Cache\Commands\CreateCacheDatabase;
 use Grafite\Cache\Commands\PurgeCacheLocksTable;
 use Grafite\Cache\Commands\CreateCacheLocksTable;
@@ -26,14 +27,10 @@ class CacheProvider extends ServiceProvider
 
         CacheConnection::register();
 
-        Cache::macro('forgetLike', function ($query) {
-            app('db')->connection(CacheConnection::NAME)
-                ->table('cache')
-                ->where('key', 'like', "%{$query}%")
-                ->delete();
+        Cache::macro('forgetPrefix', fn ($prefix) => (new SqliteStore)->forgetPrefix((string) $prefix));
 
-            return true;
-        });
+        // Scans the whole table: prefer forgetPrefix, or `sql-cache:forget-like` for maintenance.
+        Cache::macro('forgetLike', fn ($query) => (new SqliteStore)->forgetLike((string) $query));
 
         Cache::macro('forgetTag', fn ($tag) => (new SqliteStore)->forgetTag($tag));
 
@@ -71,6 +68,7 @@ class CacheProvider extends ServiceProvider
             CreateCacheDatabase::class,
             CreateCacheLocksTable::class,
             PurgeCacheLocksTable::class,
+            ForgetLikeCommand::class,
         ]);
     }
 }

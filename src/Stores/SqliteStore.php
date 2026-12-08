@@ -73,6 +73,115 @@ class SqliteStore extends DatabaseStore
     }
 
     /**
+     * Remove every item whose key starts with the given prefix.
+     *
+     * Uses GLOB rather than LIKE: SQLite's LIKE is case-insensitive, so it
+     * cannot use the BINARY primary-key index, while a GLOB pattern with a
+     * literal prefix becomes an index range search. The match is
+     * case-sensitive, like cache key lookups. Prefixes that begin with a
+     * digit or "-" still match correctly but fall back to a table scan,
+     * because the key column has NUMERIC affinity.
+     *
+     * An empty prefix deletes nothing; use flush() to clear the cache.
+     */
+    public function forgetPrefix(string $prefix): bool
+    {
+        if ($prefix === '') {
+            return true;
+        }
+
+        $this->wherePrefix($this->table(), $prefix)->delete();
+
+        return true;
+    }
+
+    /**
+     * Remove every item whose key contains the given text anywhere.
+     *
+     * This scans the whole cache table, so keep it off latency-sensitive
+     * paths. Prefer forgetPrefix() when the text is at the start of the key,
+     * or the chunked `sql-cache:forget-like` command for maintenance.
+     * "%" and "_" are matched literally. The match ignores ASCII case
+     * and does not apply the store prefix.
+     */
+    public function forgetLike(string $query): bool
+    {
+        $this->whereContains($this->table(), $query)->delete();
+
+        return true;
+    }
+
+    /**
+     * Remove every item whose key contains the given text, in batches.
+     *
+     * Keys are walked once in primary-key order and each batch is deleted in
+     * its own short statement, so other workers are never held behind a single
+     * long write lock. Returns the number of rows removed.
+     */
+    public function forgetLikeInChunks(string $query, int $chunk = 500, ?callable $progress = null): int
+    {
+        $chunk = max(1, min($chunk, $this->maxBindings - 1));
+        $deleted = 0;
+        $last = null;
+
+        do {
+            $select = $this->whereContains($this->table(), $query);
+
+            if (! is_null($last)) {
+                $select->where('key', '>', $last);
+            }
+
+            $keys = $select->orderBy('key')->limit($chunk)->pluck('key')->all();
+
+            if ($keys === []) {
+                break;
+            }
+
+            $last = end($keys);
+            $count = $this->table()->whereIn('key', $keys)->delete();
+            $deleted += $count;
+
+            if ($progress) {
+                $progress($count, $deleted);
+            }
+        } while (count($keys) === $chunk);
+
+        return $deleted;
+    }
+
+    /**
+     * Constrain the query to keys starting with the store prefix plus the given prefix.
+     */
+    protected function wherePrefix(Builder $query, string $prefix): Builder
+    {
+        return $query->whereRaw('"key" GLOB ?', [$this->globPrefix($this->prefix.$prefix)]);
+    }
+
+    /**
+     * Constrain the query to keys containing the given text, matched literally.
+     */
+    protected function whereContains(Builder $query, string $text): Builder
+    {
+        return $query->whereRaw('"key" LIKE ? ESCAPE \'\\\'', ['%'.$this->escapeLike($text).'%']);
+    }
+
+    /**
+     * Build a GLOB pattern matching keys that start with the given literal text.
+     */
+    protected function globPrefix(string $prefix): string
+    {
+        return strtr($prefix, ['[' => '[[]', '*' => '[*]', '?' => '[?]']).'*';
+    }
+
+    /**
+     * Escape LIKE wildcards (and the escape character itself).
+     */
+    protected function escapeLike(string $text): string
+    {
+        return strtr($text, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']);
+    }
+
+    /**
      * Get the values of every unexpired item carrying the given tag.
      */
     public function getTag(string $tag): Collection
