@@ -3,6 +3,23 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 ----
 
+## [v1.5.0] - 2026-12-08
+
+### Chore
+- add multi-process SQLite cache load test
+
+### Fix
+- treat empty forgetLike query as no-op
+- chunk bulk cache operations below SQLite bind limit
+- correct tag matching and many result ordering
+
+### Feature
+- add prefix invalidation and chunked forget-like command
+
+### Build
+- update phpunit/phpunit to ^11.0
+- drop Laravel 11 and Orchestra Testbench 9 support
+
 ## [v1.4.0] - 2026-11-17
 
 ### Docs
