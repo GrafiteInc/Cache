@@ -3,6 +3,7 @@
 namespace Grafite\Cache;
 
 use Exception;
+use Illuminate\Support\Arr;
 use Grafite\Cache\Stores\SqliteStore;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\ServiceProvider;
@@ -34,56 +35,11 @@ class CacheProvider extends ServiceProvider
             return true;
         });
 
-        Cache::macro('forgetTag', function ($queryTag) {
-            $items = app('db')->connection(CacheConnection::NAME)->table('cache')->get();
+        Cache::macro('forgetTag', fn ($tag) => (new SqliteStore)->forgetTag($tag));
 
-            $keys = $items->filter(function ($item) use ($queryTag) {
-                [$key, $tags] = explode(':', $item->key);
+        Cache::macro('forgetTags', fn ($tags) => (new SqliteStore)->forgetTags(Arr::wrap($tags)));
 
-                foreach (explode('|', $tags) as $tag) {
-                    if ($queryTag === $tag) {
-                        return $item;
-                    }
-                }
-            })->pluck('key');
-
-            app('db')->connection(CacheConnection::NAME)->table('cache')->whereIn('key', $keys)->delete();
-
-            return true;
-        });
-
-        Cache::macro('forgetTags', function ($queryTag) {
-            $items = app('db')->connection(CacheConnection::NAME)->table('cache')->get();
-
-            $keys = $items->filter(function ($item) use ($queryTag) {
-                [$key, $tags] = explode(':', $item->key);
-                $tags = explode('|', $tags);
-
-                if (count(array_intersect($queryTag, $tags)) == count($queryTag)){
-                    return $item;
-                }
-            })->pluck('key');
-
-            app('db')->connection(CacheConnection::NAME)->table('cache')->whereIn('key', $keys)->delete();
-
-            return true;
-        });
-
-        Cache::macro('getTag', function ($queryTag) {
-            $items = app('db')->connection(CacheConnection::NAME)->table('cache')->get();
-
-            return $items->filter(function ($item) use ($queryTag) {
-                [$key, $tags] = explode(':', $item->key);
-
-                foreach (explode('|', $tags) as $tag) {
-                    if ($queryTag === $tag) {
-                        return $item;
-                    }
-                }
-            })->map(function ($item) {
-                return unserialize(decrypt($item->value));
-            });
-        });
+        Cache::macro('getTag', fn ($tag) => (new SqliteStore)->getTag($tag));
 
         Cache::macro('key', function ($key, $tags = []) {
             if (str_contains($key, ':')) {

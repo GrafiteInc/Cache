@@ -8,6 +8,8 @@ use Grafite\Cache\CacheConnection;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Str;
 use Illuminate\Cache\TagSet;
+use Illuminate\Support\Collection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Cache\TaggedCache;
 use Illuminate\Cache\DatabaseStore;
 use Illuminate\Database\QueryException;
@@ -36,6 +38,76 @@ class SqliteStore extends DatabaseStore
     public function tags($names)
     {
         return new TaggedCache($this, new TagSet($this, is_array($names) ? $names : func_get_args()));
+    }
+
+    /**
+     * Remove every item carrying the given tag (see the `key` macro).
+     */
+    public function forgetTag(string $tag): bool
+    {
+        $this->whereHasTag($this->table(), $tag)->delete();
+
+        return true;
+    }
+
+    /**
+     * Remove every item carrying all of the given tags.
+     */
+    public function forgetTags(array $tags): bool
+    {
+        $tags = array_unique(array_map('strval', $tags));
+
+        if (empty($tags)) {
+            return true;
+        }
+
+        $query = $this->table();
+
+        foreach ($tags as $tag) {
+            $this->whereHasTag($query, $tag);
+        }
+
+        $query->delete();
+
+        return true;
+    }
+
+    /**
+     * Get the values of every unexpired item carrying the given tag.
+     */
+    public function getTag(string $tag): Collection
+    {
+        return $this->whereHasTag($this->table(), $tag)
+            ->where('expiration', '>', $this->currentTime())
+            ->select('value')
+            ->cursor()
+            ->map(fn ($item) => $this->unserialize(((object) $item)->value))
+            ->values()
+            ->collect();
+    }
+
+    /**
+     * Constrain the query to keys whose tag segment contains the given tag.
+     *
+     * Tagged keys are stored as "{prefix}{key}:{tag}|{tag}". The match runs
+     * inside SQLite so only matching rows ever reach PHP. `instr` compares
+     * bytes exactly, so there are no wildcards to escape and no case folding.
+     */
+    protected function whereHasTag(Builder $query, string $tag): Builder
+    {
+        $start = mb_strlen($this->prefix) + 1;
+        $body = 'substr("key", ?)';
+
+        if ($this->prefix !== '') {
+            $query->whereRaw('substr("key", 1, ?) = ?', [$start - 1, $this->prefix]);
+        }
+
+        return $query
+            ->whereRaw("instr({$body}, ':') > 0", [$start])
+            ->whereRaw(
+                "instr('|' || substr({$body}, instr({$body}, ':') + 1) || '|', ?) > 0",
+                [$start, $start, '|'.$tag.'|']
+            );
     }
 
     public function putMany(array $values, $seconds)
@@ -90,8 +162,10 @@ class SqliteStore extends DatabaseStore
             $this->forgetManyIfExpired($expired->pluck('key')->all(), prefixed: true);
         }
 
-        return Arr::map($results, function ($value, $key) use ($values) {
-            if ($cache = $values->firstWhere('key', $this->prefix.$key)) {
+        $valuesByKey = $values->keyBy('key');
+
+        return Arr::map($results, function ($value, $key) use ($valuesByKey) {
+            if ($cache = $valuesByKey->get($this->prefix.$key)) {
                 return $this->unserialize($cache->value);
             }
 
