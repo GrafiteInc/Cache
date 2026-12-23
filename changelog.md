@@ -3,6 +3,14 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 ----
 
+## [v1.5.1] - 2026-12-23
+
+### Fix
+- require patched pint and phpunit releases
+
+### Docs
+- add worker capacity guidance
+
 ## [v1.5.0] - 2026-12-08
 
 ### Chore
